@@ -53,6 +53,15 @@ pub(crate) struct LiquifyBrushPreview {
     preview: Surface,
     /// The document rect each dab changed; preview key `BASE + n` shows the first `n`.
     areas: Vec<Rect>,
+    /// A dab landed since the canvas last saw the preview: the shown document is behind. The
+    /// rebuild happens at most once per composite frame (`display_doc`), not once per dab — a
+    /// stylus delivers several point samples per frame, and each shown document is cloned whole
+    /// (`shown_doc`), which a per-dab rebuild turned into several full clones per frame.
+    stale: bool,
+    /// The rects of `areas` not rendered into `preview` yet, to render as one call in the
+    /// frame's rebuild. The region render resamples from the fixed `source` with the field's
+    /// current state, so one call with the union writes exactly what the per-dab calls wrote.
+    pending: Rect,
     /// The document the canvas shows (the preview in the active layer), one per key.
     shown: Option<Arc<Document>>,
 }
@@ -169,35 +178,34 @@ fn start(app: &mut PhotocraftApp, p: [f64; 3], mods: Modifiers) -> bool {
         cur: Some((stroke, p)),
         preview,
         areas: vec![dirty],
+        stale: !dirty.is_empty(),
+        pending: Rect::EMPTY,
         shown: None,
     });
     app.drag = Some(Drag::new(Tool::LiquifyBrush, [p[0], p[1]], vec![p], mods, false));
-    if !dirty.is_empty() {
-        rebuild_shown(app);
-    }
     app.perf.span("liquify brush", crate::gpu_canvas::now_ms() - t0);
     true
 }
 
-/// One more point on the open stroke: the field dabs there, its touched rectangle is re-rendered
-/// (and remixed by the selection) into the preview, and the composite gets a new preview key.
+/// One more point on the open stroke: the field dabs there and its touched rectangle joins
+/// `pending`. The touched tiles are rendered (and remixed by the selection) once per frame in
+/// `display_doc` — one call with the union, exact because the region render resamples from the
+/// fixed `source` with the field's current state. A stylus delivers several point samples per
+/// frame, and each rebuild of the shown document clones it whole, so both the renders and the
+/// rebuild happen once per frame here, not once per sample.
 fn dab(app: &mut PhotocraftApp, point: [f64; 3]) {
     let t0 = crate::gpu_canvas::now_ms();
-    let touched = {
-        let Some(st) = app.liquify_brush.as_mut() else { return };
+    if let Some(st) = app.liquify_brush.as_mut() {
         let Some((mut s, last)) = st.cur.take() else { return };
         let dirty = st.field.stroke_segment(&s, last, point);
         s.points.push(point.to_vec());
         let touched = !dirty.is_empty();
-        if touched {
-            photocraft_engine::distort_cmds::liquify_preview_region(&st.source, &mut st.preview, &st.field, st.selection.as_ref(), dirty);
-        }
         st.areas.push(dirty);
+        if touched {
+            st.pending = st.pending.union(&dirty);
+        }
+        st.stale |= touched;
         st.cur = Some((s, point));
-        touched
-    };
-    if touched {
-        rebuild_shown(app);
     }
     app.perf.span("liquify brush", crate::gpu_canvas::now_ms() - t0);
 }
@@ -237,8 +245,10 @@ fn release(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
     let dirty = p.field.stroke_segment(&stroke, last, point);
     stroke.points.push(point.to_vec());
     p.areas.push(dirty);
-    if !dirty.is_empty() {
-        photocraft_engine::distort_cmds::liquify_preview_region(&p.source, &mut p.preview, &p.field, p.selection.as_ref(), dirty);
+    // One render of everything not shown yet (the frame's dabs may not have been drawn), from
+    // the original source with the field's final state: exactly what per-dab renders wrote.
+    if !dirty.is_empty() || !p.pending.is_empty() {
+        photocraft_engine::distort_cmds::liquify_preview_region(&p.source, &mut p.preview, &p.field, p.selection.as_ref(), p.pending.union(&dirty));
         p.shown = shown_doc(app, &p).map(Arc::new);
     }
     let (doc, smart, cell, layer) = (p.doc, p.smart, p.cell, p.layer);
@@ -252,16 +262,37 @@ fn release(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
 }
 
 /// The document to render while a Liquify Brush drag is on document `idx`: its preview, keyed
-/// `BASE + n` for the `n` dabs shown (see `canvas::display_doc`).
+/// `BASE + n` for the `n` dabs shown (see `canvas::display_doc`). The frame's work happens
+/// here, at most once per composite frame: the touch rect the dabs accumulated since the
+/// canvas last saw the preview (`pending`) is rendered into the preview in one call, then
+/// the shown preview document is rebuilt (`stale`) — the Patch drag builds its preview in its
+/// `display_doc` too.
 pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u64)> {
     if app.session.active_index() != Some(idx) {
         return None;
     }
-    let p = app.liquify_brush.as_ref()?;
     let document = app.session.documents().get(idx)?.doc.id;
-    if document != p.doc {
-        return None;
+    {
+        let p = app.liquify_brush.as_ref()?;
+        if document != p.doc {
+            return None;
+        }
     }
+    if app.liquify_brush.as_ref().is_some_and(|p| p.stale) {
+        let t0 = crate::gpu_canvas::now_ms();
+        if let Some(p) = app.liquify_brush.as_mut()
+            && !p.pending.is_empty()
+        {
+            photocraft_engine::distort_cmds::liquify_preview_region(&p.source, &mut p.preview, &p.field, p.selection.as_ref(), p.pending);
+            p.pending = Rect::EMPTY;
+        }
+        rebuild_shown(app);
+        if let Some(p) = app.liquify_brush.as_mut() {
+            p.stale = false;
+        }
+        app.perf.span("liquify brush shown", crate::gpu_canvas::now_ms() - t0);
+    }
+    let p = app.liquify_brush.as_ref()?;
     Some((p.shown.clone()?, BASE + p.areas.len() as u64))
 }
 
