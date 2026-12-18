@@ -1,5 +1,10 @@
 # Control protocol
 
+With Window › Timeline open, `ui.set {"onionSkin":{"enabled":true,"frames":2,"before":[235,75,75],"after":[50,140,245],"transparency":65}}`
+shows two neighboring drawings on each side of the current frame. Fields merge independently.
+`frames` accepts 1–32, colors are RGB bytes, and `transparency` runs from 0 (opaque) to 100 (invisible).
+`ui.inspect` returns `onionSkin`. Playback, saved artwork and exports omit the guides.
+
 Shape stroke defaults are drivable with `ui.set {shapeStroke: {width, align, cap, join,
 miterLimit, dashes, dashOffset, opacity}}`; partial fields merge, null disables the stroke.
 Values use the existing `shape.edit` names and units. Colour uses `tools.setColors`.
@@ -105,6 +110,11 @@ store expose and persist the same setting; scripts keep using canonical command 
 | Command | Params |
 |---|---|
 | `file.new` | `{"width":1920,"height":1080,"mode":"rgb","depth":8,"background":"white"}` |
+| `timeline.addFrame` | `{"frame":0}` creates the first paint layer, fills an empty frame or inserts a blank drawing after an occupied frame. Frame indices are zero-based; the Animation window displays them starting at 1. |
+| `timeline.duplicateFrame` / `timeline.removeFrame` | `{"frame":0}` copies the drawing to an independently editable frame immediately after it, or removes the frame and its drawing. Each command is one undo step. |
+| `timeline.setFrame` | `{"frame":0}` moves the playhead, shows and targets that frame's drawing, and hides other frames' drawings. |
+| `timeline.setProps` | `{"duration":24,"workStart":0,"workEnd":12,"fps":12}` loops playback over frames 1–12 in the Animation window. `workEnd` is exclusive in the API. |
+| `file.export.renderVideo` | `{"dir":"frames","template":"frame_{index:04}.png","workArea":true}` exports just the clip, retaining one-based timeline numbers. Omit `workArea` for all frames. Templates require one `{index}` or zero-padded `{index:04}` token and a PNG, JPEG or WebP extension. Use a folder authorized for output. |
 | `layer.new.layer` | `{"name":"Ink"}` |
 | `layer.select` | `{"layer":id\|str,"mode":"replace\|toggle\|range\|add\|remove"}` or `{"name":"Background","occurrence":0?}` (occurrence is zero-based document walk order; required for duplicate names): ⌘-click = toggle, ⇧-click = range; `document.inspect` reports `selectedLayers` and a per-layer `selected` flag |
 | `channel.target` / `channel.setVisible` | Channels panel target and eyes (`"composite"`, colour name, alpha index or name, `"quickMask"`). `document.inspect` (and `channel.list`) report `channels`: composite/colour/alpha rows with visibility, channel options, `quickMask`, `target`. Pixel commands without a `target` param follow the targeted channel |

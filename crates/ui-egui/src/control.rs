@@ -133,10 +133,11 @@ pub enum Outcome {
 /// field's value is validated before the first one is applied, so a typo, an unknown field, a
 /// bad value or a bad nested key can't reply with success while nothing — or only half of it —
 /// changed (#412).
-pub const UI_SET_FIELDS: [&str; 38] = [
+pub const UI_SET_FIELDS: [&str; 39] = [
     "tool",
     "strokeTrace",
     "panels",
+    "onionSkin",
     "dock",
     "dockTabs",
     "dockWidth",
@@ -580,6 +581,10 @@ fn dispatch(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequest) 
                     return Err("cropShield.opacity must be 0..100".into());
                 }
                 let panels = merged_object(&app.ui.panels, p.get("panels"), "panels")?;
+                let onion = merged_object(&app.ui.timeline.onion, p.get("onionSkin"), "onionSkin")?;
+                if onion.is_some_and(|o| !(1..=32).contains(&o.frames) || o.transparency > 100) {
+                    return Err("onionSkin expects 1–32 frames and 0–100% transparency".into());
+                }
                 let mask_target = bool_field(p, "maskTarget")?;
                 let vector_mask_target = bool_field(p, "vectorMaskTarget")?;
                 let selection_mode = uint_field(p, "selectionMode")?;
@@ -737,6 +742,9 @@ fn dispatch(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequest) 
                 }
                 if let Some(s) = crop_shield {
                     app.ui.tool_options.crop_shield = s;
+                }
+                if let Some(v) = onion {
+                    app.ui.timeline.onion = v;
                 }
                 if let Some(v) = panels {
                     app.ui.panels = v;
@@ -1371,6 +1379,7 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
             })
         }),
         "panels": app.ui.panels,
+        "onionSkin": app.ui.timeline.onion,
         "dockTabs": app.ui.dock_tabs,
         "dock": app.ui.dock,
         "docking": app.ui.docking,

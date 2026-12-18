@@ -120,6 +120,7 @@ pub mod stamp_cmds;
 pub mod swatch_cmds;
 pub mod symmetry_cmds;
 mod timeline_cmds;
+mod animation_frame_cmds;
 pub mod transform_cmds;
 mod trap_cmds;
 pub mod type_caret_cmds;
@@ -133,14 +134,13 @@ use chrono::Utc;
 pub use variables_cmds::{export_data_sets_with, import_data_sets_text};
 pub mod vector_cmds;
 mod video_cmds;
-pub use video_cmds::render_video_with;
+pub use video_cmds::{frame_filename, render_video_with};
 pub mod vp_cmds;
 pub mod warp_cmds;
 pub mod web_cmds;
 mod wia_cmds;
 
 use std::sync::Arc;
-use std::ops::{Sub};
 
 use photocraft_doc::{Document, LayerId};
 use photocraft_ops::{History, LayerTarget};
@@ -335,21 +335,26 @@ impl DocState {
         LayerTarget { active: self.active_layer, selected: self.selected_layers.clone() }
     }
 
+    /// How long this document has been worked on in total: the time folded in at the last save
+    /// plus the time since. It is the document's open time across every session, so it only ever
+    /// grows. Elapsed time comes from full timestamps (never time of day), and the part since the
+    /// last save is clamped at zero, so crossing midnight or moving the system clock backwards
+    /// cannot make the clock run backwards or go negative.
+    pub fn total_work_time(&self) -> u64 {
+        let since_save = Utc::now().signed_duration_since(self.saved_time).num_seconds().max(0);
+        self.doc.total_work_time.saturating_add(since_save as u64)
+    }
+
+    /// Fold the time since the last save into [`Document::total_work_time`], so the file records
+    /// the document's open time so far. The anchor is then moved to now.
     pub fn update_total_work_time(&mut self) {
-        
-        let total_work = self.doc.total_work_time;
-
-        let date_last_save = self.saved_time;
-        let now = Utc::now();
-
-        // saturating_sub prevents overflowing and panicking
-        let session_time_total = now.time().sub(date_last_save.time()).num_seconds() as u64 + total_work;
+        let total_work = self.total_work_time();
 
         let before = self.doc.clone();
 
         let mut new_doc = (*before).clone();
 
-        new_doc.total_work_time = session_time_total;
+        new_doc.total_work_time = total_work;
 
         self.doc = Arc::new(new_doc);
         self.saved_time = Utc::now();
@@ -869,6 +874,9 @@ impl Session {
         let mut doc = (*before).clone();
         let mut active = st.active_layer;
         let r = f(&mut doc, &mut active)?;
+        if let Some(t) = &doc.timeline {
+            animation_frame_cmds::hide_other_frames(&mut doc.layers, t.current);
+        }
         if let (Some(k), Some(id)) = (restrict, active) {
             channel_cmds::restrict_to_color(&before, &mut doc, id, k);
         }

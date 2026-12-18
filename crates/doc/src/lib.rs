@@ -659,6 +659,8 @@ pub struct Layer {
     pub advanced: AdvancedBlending,
     /// Layer › Video Layers frame stack (None for a normal layer).
     pub video: Option<VideoData>,
+    /// Zero-based timeline exposure of a frame animation paint layer.
+    pub animation_frame: Option<usize>,
     /// The layer's own XMP packet (Photoshop's `layer.xmpMetadata.rawData`), where scripts and
     /// embedding apps keep data about the layer under their own namespaces. Copied by
     /// [`Layer::duplicate`], as in Photoshop. PSD `shmd` › `cust` › `layerXMP`.
@@ -696,6 +698,7 @@ impl Layer {
             blend_if: BlendIf::default(),
             advanced: AdvancedBlending::default(),
             video: None,
+            animation_frame: None,
             xmp: None,
         }
     }
@@ -920,6 +923,8 @@ pub struct Document {
     /// How the document's lossy file was encoded (its JPEG quality, WebP lossy or lossless,
     /// PNG stereo pairing), so a save writes it back the same way rather than at fixed defaults.
     pub file_encoding: FileEncoding,
+    /// Seconds the document has been open across every session, folded in at each save (the Info
+    /// panel adds the time since the last save). Written to `.crab`, so it survives reopening.
     pub total_work_time: u64,
 }
 

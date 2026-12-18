@@ -524,7 +524,7 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
             crate::type_tool::select_all(app);
             Ok(Value::Null)
         }
-        "edit.paste" if params.as_object().is_none_or(|o| o.is_empty()) => {
+        "edit.paste" | "edit.pasteSpecial.pasteOnActiveLayer" if params.as_object().is_none_or(|o| o.is_empty()) => {
             // Photoshop: paste in place when the copied area is visible, else centred in the view;
             // images from other apps are always centred.
             app.import_os_clipboard()?;
@@ -543,7 +543,7 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
                 Some(i) if !visible => json!({"center": app.ui.views[i].center}),
                 _ => json!({}),
             };
-            app.run("edit.paste", p)
+            app.run(id, p)
         }
         "view.rulers" | "view.show.grid" | "view.show.guides" | "view.snap" | "view.lockGuides" => {
             let e = &mut app.ui.extras;
@@ -767,7 +767,9 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         // on an explicit paste: with a clipboard service these stay enabled. Paste and New from
         // Clipboard need no document (with none open, Paste makes one); Paste in Place does.
         "edit.paste" | "file.newFromClipboard" => app.session.is_enabled(id) || app.services.clipboard_get_image.is_some(),
-        "edit.pasteSpecial.pasteInPlace" => app.session.is_enabled(id) || (app.services.clipboard_get_image.is_some() && app.session.active().is_some()),
+        "edit.pasteSpecial.pasteInPlace" | "edit.pasteSpecial.pasteOnActiveLayer" => {
+            app.session.is_enabled(id) || (app.services.clipboard_get_image.is_some() && app.session.active().is_some())
+        }
         "select.selectAndMask" => app.session.is_enabled("select.refineEdge"),
         "type.editText" => app
             .session

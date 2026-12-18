@@ -150,9 +150,7 @@ fn start(app: &mut PhotocraftApp, p: [f64; 3], mods: Modifiers) -> bool {
     // Default behaviour only: the tool stays the Forward Warp the options bar starts with.
     let (tool, size, density, pressure, rate) = (
         LiquifyTool::ForwardWarp,
-        // f64::from(o.liquify_size.clamp(1.0, 15000.0)),
-        // TODO: figure out how to get current preset here and take values from it
-        f64::from(app.session.tools.brush.size),
+        f64::from(o.liquify_size.clamp(1.0, 15000.0)),
         f64::from(o.liquify_density.clamp(0.0, 100.0)),
         f64::from(o.liquify_pressure.clamp(0.0, 100.0)),
         f64::from(o.liquify_rate.clamp(0.0, 100.0)),
@@ -355,6 +353,24 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
     crate::widgets::value_field(ui, &mut o.liquify_pressure, 0.0..=100.0, "%", 54.0);
     opt(ui, "Rate:");
     crate::widgets::value_field(ui, &mut o.liquify_rate, 0.0..=100.0, "%", 54.0);
+    true
+}
+
+/// The brush-size keys (`[` / `]`, the same commands the painting tools use) with the Liquify
+/// Brush active: they step the tool's own Size (the options bar's), not the Brush Tool's, which
+/// the canvas Liquify Brush never reads. Photoshop's Liquify brush ranges to 15000 px, not the
+/// painting brushes' 5000. Returns true when `id` was one of the two keys.
+pub(crate) fn size_key(app: &mut PhotocraftApp, id: &str) -> bool {
+    let up = match id {
+        "tools.increaseBrushSize" => true,
+        "tools.decreaseBrushSize" => false,
+        _ => return false,
+    };
+    if app.ui.tool != Tool::LiquifyBrush {
+        return false;
+    }
+    let o = &mut app.ui.tool_options;
+    o.liquify_size = photocraft_engine::brush_key_cmds::size_step_to(o.liquify_size, up, 15000.0);
     true
 }
 

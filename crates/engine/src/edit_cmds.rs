@@ -371,6 +371,12 @@ pub(crate) fn clear_area(doc: &mut Document, id: LayerId, area: Rect, sel: Optio
 
 /// Paste as a new layer (or into the targeted mask or channel: [`paste_to_target`]). `in_place` keeps the original position; otherwise the pixels are centred
 /// on `center` (the view centre from the UI) or the canvas, unless they already overlap the canvas.
+pub(crate) fn active_frame(d: &crate::DocState) -> bool {
+    d.active_layer.and_then(|id| d.doc.layer(id)).is_some_and(|l| {
+        matches!(l.content, LayerContent::Raster(_)) && l.animation_frame.is_some_and(|f| d.doc.timeline.as_ref().is_some_and(|t| t.current == f))
+    })
+}
+
 fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     crate::allocation::checkpoint("pasting pixels")?;
     let clip = s.clipboard.clone().ok_or(EngineError::Other("the clipboard is empty".into()))?;
@@ -384,6 +390,10 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     // A targeted colour channel takes the paste instead of a new layer (#2307).
     if let Some(k) = crate::channel_clip::paste_color_target(s, p) {
         return crate::channel_clip::paste(s, p, k, in_place, None, "Paste");
+    }
+    // A new ordinary layer would appear on every frame of the animation.
+    if active_frame(d) && clip.layers.is_none() {
+        return paste_to_target(s, p, in_place, None, "Paste");
     }
     let canvas = d.doc.bounds();
     let fmt = d.doc.pixel_format();
@@ -465,10 +475,7 @@ pub(crate) fn shifted(surface: &Surface, dx: i32, dy: i32) -> Surface {
     if dx == 0 && dy == 0 { surface.clone() } else { photocraft_algo::resample::translate_surface(surface, dx, dy) }
 }
 
-/// Paste into the targeted layer mask, alpha channel or Quick Mask (`"target"`) instead of as a
-/// new layer (Photoshop, #1035): the pasted pixels' luminosity, placed as a paste places them,
-/// over what was there. Their transparency, and `limit` (Paste Into / Outside), let it show
-/// through. One history step.
+/// Composite clipboard pixels onto an existing paint layer, mask or channel in one history step.
 pub(crate) fn paste_to_target(s: &mut Session, p: &Value, in_place: bool, limit: Option<&Surface>, label: &str) -> Result<Value> {
     crate::allocation::checkpoint("pasting pixels")?;
     let clip = s.clipboard.clone().ok_or(EngineError::Other("the clipboard is empty".into()))?;
@@ -478,14 +485,31 @@ pub(crate) fn paste_to_target(s: &mut Session, p: &Value, in_place: bool, limit:
     let (dx, dy) = paste_offset(&clip, canvas, p, in_place);
     let src = shifted(&clip.surface, dx, dy);
     let area = src.content_bounds().intersect(&canvas);
+    let pixels = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
+    if pixels {
+        let l = crate::active_layer_of(s).map_err(EngineError::Other)?;
+        if !matches!(l.content, LayerContent::Raster(_)) {
+            return Err(EngineError::Other("Select a paint layer to paste onto".into()));
+        }
+        if l.animation_frame.is_some() && !active_frame(d) {
+            return Err(EngineError::Other("Select the matching animation frame before pasting".into()));
+        }
+        if area.is_empty() {
+            return Err(EngineError::Other("No clipboard pixels overlap the canvas".into()));
+        }
+    }
     s.edit(label, |doc, _| {
-        let (surf, _) = crate::channel_cmds::target_surface(doc, layer, p)?;
-        crate::fill_cmds::composite_over(surf, &src, area, limit)?;
+        let (surf, keep_alpha) = crate::channel_cmds::target_surface(doc, layer, p)?;
+        crate::fill_cmds::composite_over(surf, &src, area, limit, keep_alpha)?;
         surf.prune();
         doc.selection = None;
         Ok(())
     })?;
-    Ok(json!({"target": p.get("target"), "offset": [dx, dy]}))
+    if pixels {
+        Ok(json!({"layer": layer, "offset": [dx, dy]}))
+    } else {
+        Ok(json!({"target": p.get("target"), "offset": [dx, dy]}))
+    }
 }
 
 /// A new document the size of the clipboard image, holding it as its one layer, in the pixel
@@ -1009,6 +1033,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{} (a new document the size of the clipboard image, holding it as one layer)",
             has_clip_only,
             |s, _| new_from_clipboard(s)
+        ),
+        spec!(
+            "edit.pasteSpecial.pasteOnActiveLayer",
+            "Paste on Active Layer",
+            &["Edit", "Paste Special"],
+            None,
+            r#"{"center":[x,y]?} Composite clipboard pixels onto the active paint layer."#,
+            has_clip,
+            |s, p| paste_to_target(s, p, false, None, "Paste on Active Layer")
         ),
         spec!(
             "edit.pasteSpecial.pasteInPlace",

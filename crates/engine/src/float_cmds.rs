@@ -125,7 +125,7 @@ impl CutParts {
         let mut out = self.rest.clone();
         let piece = self.piece.translated(dx, dy, self.piece_bounds);
         if self.mask {
-            crate::fill_cmds::composite_over(&mut out, &piece, self.piece_bounds.translate(dx, dy), None)?;
+            crate::fill_cmds::composite_over(&mut out, &piece, self.piece_bounds.translate(dx, dy), None, false)?;
         } else {
             crate::transform_cmds::composite_over(&mut out, &piece);
         }

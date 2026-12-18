@@ -38,7 +38,18 @@ fn with_timeline(s: &mut Session, f: impl FnOnce(&mut Option<Timeline>)) -> Resu
         t.clamp();
     }
     crate::video_cmds::sync(&mut doc);
+    if let Some(id) = crate::animation_frame_cmds::target(&doc) {
+        st.active_layer = Some(id);
+        st.selected_layers = vec![id];
+        st.layer_anchor = Some(id);
+    } else if st.active_layer.and_then(|id| doc.layer(id)).is_some_and(|l| l.animation_frame.is_some()) {
+        st.active_layer = None;
+        st.selected_layers.clear();
+        st.layer_anchor = None;
+    }
     st.doc = Arc::new(doc);
+    crate::channel_cmds::fix_view(st);
+    st.last_damage = None;
     st.revision += 1;
     info(s)
 }
@@ -74,6 +85,21 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn delete(s: &mut Session) -> Result<Value> {
+    if s.active().is_some_and(|st| st.doc.walk().iter().any(|(_, _, l)| l.animation_frame.is_some())) {
+        // Keep the drawings as ordinary layers, preserving the displayed composition.
+        return s.edit("Delete Timeline", |doc, _| {
+            crate::video_cmds::store(doc);
+            let paths: Vec<_> = doc.walk().into_iter().filter_map(|(path, _, l)| l.animation_frame.map(|_| path)).collect();
+            for path in paths {
+                if let Some(l) = doc.layer_at_mut(&path) {
+                    l.animation_frame = None;
+                }
+            }
+            doc.timeline = None;
+            crate::video_cmds::sync(doc);
+            Ok(json!({"timeline":null}))
+        });
+    }
     with_timeline(s, |t| *t = None)
 }
 

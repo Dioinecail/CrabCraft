@@ -23,6 +23,9 @@ pub fn sync(doc: &mut Document) {
 
 fn sync_layers(layers: &mut [Layer], cur: usize) {
     for l in layers.iter_mut() {
+        if let Some(frame) = l.animation_frame {
+            l.visible = frame == cur;
+        }
         let frame = l.video.as_ref().and_then(|v| {
             let visible = if v.show_altered { &v.frames } else { v.original_frames.as_ref().unwrap_or(&v.frames) };
             visible.get(cur.min(visible.len().saturating_sub(1))).cloned()
@@ -421,10 +424,66 @@ fn frames_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layers": n}))
 }
 
+/// Expand a one-based timeline number into one portable file name, never a path.
+/// Shared by the Animation window's preview and the sequence writer.
+pub fn frame_filename(template: &str, index: usize) -> Result<String> {
+    let bad = |msg: &str| EngineError::BadParams { cmd: "file.export.renderVideo".into(), msg: msg.into() };
+    if template.len() > 240 || template.trim() != template {
+        return Err(bad("Use a shorter filename without leading or trailing spaces"));
+    }
+    let (prefix, token, suffix) = template
+        .split_once('{')
+        .and_then(|(prefix, rest)| rest.split_once('}').map(|(token, suffix)| (prefix, token, suffix)))
+        .ok_or_else(|| bad("Include {index} or {index:04} in the filename"))?;
+    let width = if token == "index" {
+        0
+    } else {
+        token
+            .strip_prefix("index:0")
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|n| (1..=9).contains(n))
+            .ok_or_else(|| bad("Use {index} or zero padding such as {index:04}"))?
+    };
+    let name = format!("{prefix}{index:0width$}{suffix}");
+    if name.chars().any(|c| c.is_control() || r#"\/:*?"<>|{}"#.contains(c)) {
+        return Err(bad("Use one index and a filename without folder separators or reserved characters"));
+    }
+    let base = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    if matches!(base.as_str(), "" | "CON" | "PRN" | "AUX" | "NUL")
+        || ["COM", "LPT"].iter().any(|p| base.strip_prefix(p).is_some_and(|n| n.len() == 1 && n.as_bytes().first().is_some_and(u8::is_ascii_digit)))
+    {
+        return Err(bad("Choose a different filename: this name is reserved"));
+    }
+    if !matches!(name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()).as_deref(), Some("png" | "jpg" | "jpeg" | "webp")) {
+        return Err(bad("End the filename with .png, .jpg, .jpeg or .webp"));
+    }
+    Ok(name)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_frame(dir: &str, name: &str, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let save = || -> std::io::Result<()> {
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        tmp.write_all(bytes)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist_noclobber(std::path::Path::new(dir).join(name))?;
+        Ok(())
+    };
+    save().map_err(|e| EngineError::Other(format!("Could not export {name}: {e}")))
+}
+
 /// Export › Render Video: composite the whole document at each timeline frame and write an image
 /// sequence (`{dir}/{stem}_NNNN.{format}`). Clean-room; no proprietary codec.
 fn render_video(s: &mut Session, p: &Value) -> Result<Value> {
     let dir = p.get("dir").and_then(Value::as_str).ok_or_else(|| EngineError::BadParams { cmd: "file.export.renderVideo".into(), msg: "need `dir`".into() })?;
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(template) = p.get("template") {
+        let template = template.as_str().ok_or_else(|| EngineError::Other("Expected a filename template".into()))?;
+        frame_filename(template, 1)?;
+        std::fs::create_dir_all(dir).map_err(|e| EngineError::Other(format!("mkdir `{dir}`: {e}")))?;
+        return render_video_with(s, p, |name, bytes| write_frame(dir, name, bytes), |_, _| true);
+    }
     std::fs::create_dir_all(dir).map_err(|e| EngineError::Other(format!("mkdir `{dir}`: {e}")))?;
     render_video_with(s, p, |name, bytes| crate::file_cmds::write_file(&format!("{dir}/{name}"), bytes), |_, _| true)
 }
@@ -438,7 +497,9 @@ pub fn render_video_with(
     mut progress: impl FnMut(usize, usize) -> bool,
 ) -> Result<Value> {
     let dir = p.get("dir").and_then(Value::as_str).unwrap_or("");
-    let format = p.get("format").and_then(Value::as_str).unwrap_or("png");
+    let template = p.get("template").map(|v| v.as_str().ok_or_else(|| EngineError::Other("Expected a filename template".into()))).transpose()?;
+    let extension = template.map(|v| frame_filename(v, 1)).transpose()?.and_then(|name| name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()));
+    let format = extension.as_deref().or_else(|| p.get("format").and_then(Value::as_str)).unwrap_or("png");
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let mut base = (*st.doc).clone();
     store(&mut base);
@@ -447,6 +508,13 @@ pub fn render_video_with(
     if frames > crate::timeline_cmds::MAX_DURATION {
         return Err(EngineError::Other(format!("the timeline is {frames} frames; Render Video is limited to {} frames", crate::timeline_cmds::MAX_DURATION)));
     }
+    let (start, frames) = match &mut base.timeline {
+        Some(t) if p.get("workArea").and_then(Value::as_bool) == Some(true) => {
+            t.clamp();
+            (t.work_start, t.work_end - t.work_start)
+        }
+        _ => (0, frames),
+    };
     // Only the GIF delay reads the rate (frames come from the duration); rates under 1 fps are
     // valid timelines, so only an unusable loaded rate falls back to 30.
     let fps = base.timeline.as_ref().map(|t| t.fps).filter(|f| f.is_finite() && *f > 0.0).unwrap_or(30.0);
@@ -472,7 +540,7 @@ pub fn render_video_with(
         for f in 0..frames {
             let mut doc = base.clone();
             if let Some(t) = &mut doc.timeline {
-                t.current = f;
+                t.current = start + f;
             }
             sync(&mut doc);
             let surf = crate::file_cmds::flattened(&doc, fmt);
@@ -496,22 +564,23 @@ pub fn render_video_with(
 
     // Image sequence.
     let opts = photocraft_io::ExportOptions::default();
-    let mut files = Vec::new();
     for f in 0..frames {
         let mut doc = base.clone();
         if let Some(t) = &mut doc.timeline {
-            t.current = f;
+            t.current = start + f;
         }
         sync(&mut doc);
-        let path = format!("{stem}_{f:04}.{format}");
+        let path = match template {
+            Some(template) => frame_filename(template, start + f + 1)?,
+            None => format!("{stem}_{f:04}.{format}"),
+        };
         let bytes = photocraft_io::export(&doc, format, &opts).map(|r| r.bytes).map_err(|e| EngineError::Other(format!("render frame {f}: {e}")))?;
         write(&path, &bytes)?;
-        files.push(path);
         if !progress(f + 1, frames) {
             return Err(cancelled());
         }
     }
-    Ok(json!({"frames": files.len(), "dir": dir}))
+    Ok(json!({"frames": frames, "dir": dir}))
 }
 
 /// One animated GIF frame from straight RGBA pixels, as Save for Web's GIF does (#3061): pixels
@@ -556,7 +625,10 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("layer.videoLayers.interpretFootage", "Interpret Footage…", vl, active_video, |s, p| interpret_footage(s, p)),
         spec!("layer.videoLayers.reloadFrame", "Reload Frame", vl, active_video, |s, p| reload_frame(s, p)),
         spec!("file.import.videoFramesToLayers", "Video Frames to Layers…", &["File", "Import"], has_doc, |s, p| frames_to_layers(s, p)),
-        spec!("file.export.renderVideo", "Render Video…", &["File", "Export"], has_doc, |s, p| render_video(s, p)),
+        CommandSpec {
+            params: r#"{"dir":string, "format"?:string, "template"?:"frame_{index}.png", "workArea"?:bool} → {frames,dir|file}"#,
+            ..spec!("file.export.renderVideo", "Render Video…", &["File", "Export"], has_doc, |s, p| render_video(s, p))
+        },
     ]
 }
 

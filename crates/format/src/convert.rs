@@ -211,6 +211,7 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
         blend_if: l.blend_if.clone(),
         advanced: l.advanced,
         video: l.video.as_ref().map(|v| video_m(v, sink)),
+        animation_frame: l.animation_frame,
         xmp: l.xmp.as_deref().map(str::to_string),
     }
 }
@@ -549,6 +550,7 @@ impl Loader<'_> {
             blend_if: m.blend_if.clone(),
             advanced: m.advanced,
             video: m.video.as_ref().map(|v| self.video(v)).transpose()?,
+            animation_frame: m.animation_frame,
             xmp: m.xmp.as_deref().map(Arc::from),
         })
     }

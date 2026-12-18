@@ -366,6 +366,10 @@ fn paste_into(s: &mut Session, p: &Value, outside: bool) -> Result<Value> {
         params["target"] = p.get("target").cloned().unwrap_or_default();
         return crate::edit_cmds::paste_to_target(s, &params, false, Some(&limit), label);
     }
+    // Limit the incoming pixels only; a new layer mask would hide the existing drawing.
+    if crate::edit_cmds::active_frame(d) && s.clipboard.as_ref().is_some_and(|clip| clip.layers.is_none()) {
+        return crate::edit_cmds::paste_to_target(s, &params, false, Some(&limit), label);
+    }
     let key = step_key(s, "pasteInto");
     params["coalesce"] = json!(key);
     params["target"] = json!("pixels");

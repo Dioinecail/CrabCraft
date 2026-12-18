@@ -258,7 +258,11 @@ pub fn dispatch_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, focus: Foc
         }
         let id = clip_key_command(app, delete_key_command(app, id));
         let owner = key_owner(app, ctx);
-        dispatch(app, ctx, &id);
+        // The Liquify Brush's own Size takes the painting tools' `[` / `]` keys while it is the
+        // active tool: it never reads the Brush Tool's size (`liquify_brush_ui::size_key`).
+        if !crate::liquify_brush_ui::size_key(app, &id) {
+            dispatch(app, ctx, &id);
+        }
         ran = true;
         if key_owner(app, ctx) != owner {
             break;

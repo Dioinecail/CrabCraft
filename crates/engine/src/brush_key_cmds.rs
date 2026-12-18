@@ -34,8 +34,14 @@ pub const UNGROUPED: &str = "My Brushes";
 /// `[` / `]`: 25 % smaller or larger, and at least a pixel either way so small brushes still grow
 /// and shrink (2 / 1.25 rounds back to 2, which kept `[` from reaching 1 px, #3229).
 fn size_step(size: f32, up: bool) -> f32 {
+    size_step_to(size, up, MAX_SIZE)
+}
+
+/// [`size_step`] with the tool's own largest diameter: the canvas Liquify Brush allows 15000 px,
+/// unlike the painting brushes' [`MAX_SIZE`].
+pub fn size_step_to(size: f32, up: bool, max: f32) -> f32 {
     let next = if up { (size * 1.25).round().max(size + 1.0) } else { (size / 1.25).round().min(size - 1.0) };
-    next.clamp(1.0, MAX_SIZE)
+    next.clamp(1.0, max)
 }
 
 /// ⇧[ / ⇧]: to the previous or next quarter (0, 25, 50, 75, 100 %).

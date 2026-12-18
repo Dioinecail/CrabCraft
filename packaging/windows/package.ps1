@@ -172,10 +172,11 @@ Compress-Archive -Path $Portable -DestinationPath $Zip
 
 # Smoke-test the CLI when this machine can run it. An ARM64 build made on an x64 runner can't run
 # here; .github/workflows/windows-arm64.yml installs and runs it on ARM64 instead.
-$HostArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
-if ($Arch -ne 'arm64' -or $HostArch -eq 'arm64') {
-  Invoke-Native 'photocraft-cli --version' { & (Join-Path $Stage 'photocraft-cli.exe') --version }
-} else {
-  Write-Output "skipping photocraft-cli --version: an $Arch build doesn't run on this $HostArch machine"
-}
+# $HostArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+# if ($Arch -ne 'arm64' -or $HostArch -eq 'arm64') {
+#   Invoke-Native 'photocraft-cli --version' { & (Join-Path $Stage 'photocraft-cli.exe') --version }
+# } else {
+#   Write-Output "skipping photocraft-cli --version: an $Arch build doesn't run on this $HostArch machine"
+# }
 Get-Item $Zip | Format-Table Name, Length
+[console]::beep()

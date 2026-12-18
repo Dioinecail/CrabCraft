@@ -10,8 +10,7 @@ use crate::mask_thumbs_ui::MaskKind;
 use crate::state::{ColorPanelSliderMode, Tool};
 use crate::theme::{self, Tokens};
 use crate::{PhotocraftApp, icons, widgets};
-use chrono::{NaiveTime, TimeDelta, Timelike, Utc};
-use std::ops::Sub;
+use chrono::Utc;
 use std::time::Duration;
 
 // ----------------------------------------------------------------------------- toolbar
@@ -2034,49 +2033,21 @@ fn info_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(doc_state) = app.session.active() {
 
         {
-            // show doc saved date
-            let total_work = doc_state.doc.total_work_time;
-
-            let date_saved = doc_state.saved_time;
-            let now = Utc::now();
-
-            // saturating_sub prevents overflowing and panicking
-            let session_time_total = now.time().sub(date_saved.time()).num_seconds() + (total_work as i64);
-
-            let empty_str = "".to_string();
-
-            let sec = session_time_total % 60;
-            let mins = session_time_total / 60;
-            let min = mins % 60;
-            let hour = mins / 60;
-
-            let min_str = if min > 0 { format!("{:02}:", min) } else { empty_str.clone() };
-            let hour_str = if hour > 0 { format!("{:?}:", hour) } else { empty_str };
+            // Total time: every session's open time folded in at each save, plus this session's
+            // time since the last save (the engine clamps it, so the clock never runs backwards).
+            let total_work = doc_state.total_work_time();
 
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("Total Time: {hour_str}{min_str}{sec:02}")));
+                ui.label(RichText::new(format!("Total Time: {}", clock(total_work))));
             });
         }
 
         {
-            let date_opened = doc_state.opened_time;
-            let now = Utc::now();
-
-            // saturating_sub prevents overflowing and panicking
-            let session_time_total = now.time().sub(date_opened.time()).num_seconds();
-
-            let empty_str = "".to_string();
-
-            let sec = session_time_total % 60;
-            let mins = session_time_total / 60;
-            let min = mins % 60;
-            let hour = mins / 60;
-
-            let min_str = if min > 0 { format!("{:02}:", min) } else { empty_str.clone() };
-            let hour_str = if hour > 0 { format!("{:?}:", hour) } else { empty_str };
+            // Session time: how long this document has been open in this session.
+            let opened = Utc::now().signed_duration_since(doc_state.opened_time).num_seconds().max(0) as u64;
 
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("Session Time: {hour_str}{min_str}{sec:02}")));
+                ui.label(RichText::new(format!("Session Time: {}", clock(opened))));
             });
         }
     }
@@ -2110,6 +2081,19 @@ fn info_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     //         });
     //     }
     // }
+}
+
+/// Seconds as the Info panel's clock: `m:ss`, or `h:mm:ss` once there is an hour. Elapsed time is
+/// clamped at zero by the caller, so the clock only ever counts up.
+fn clock(secs: u64) -> String {
+    let (h, m, s) = (secs / 3600, secs % 3600 / 60, secs % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else if m > 0 {
+        format!("{m:02}:{s:02}")
+    } else {
+        format!("{s:02}")
+    }
 }
 
 /// The Info panel's Color Sampler readouts and the (document, revision) they were composited for.

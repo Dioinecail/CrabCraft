@@ -3692,6 +3692,9 @@ pub fn canvas_view(app: &mut PhotocraftApp, ui: &mut egui::Ui, idx: usize, rect:
                 paint_cpu_document(&painter, &pattern_xf(&xf, c, size), doc.bounds(), rotated, checkerboard, tex);
             }
         }
+        if app.session.active_index() == Some(idx) {
+            paint_onion_skin(&app.ui.timeline, &doc, &painter, &xf);
+        }
         // Channels panel: alpha / Quick Mask overlays and single-channel views (channel_view.rs).
         if let Some(tex) = crate::channel_view::ensure(app, &ctx, idx) {
             if view.rotation.abs() > 0.05 {
@@ -4819,9 +4822,10 @@ pub fn canvas_view(app: &mut PhotocraftApp, ui: &mut egui::Ui, idx: usize, rect:
                     egui::CursorIcon::None
                 }
                 // The Liquify Brush: the Liquify dialog's brush outline (two strokes, dark
-                // outside light in), no cursor icon beneath it.
+                // outside light in), no cursor icon beneath it. Its own Size, not the Brush
+                // Tool's (`liquify_brush_ui::options_bar`).
                 Tool::LiquifyBrush => {
-                    let r = (app.session.tools.brush.size * 0.5 * xf.zoom).max(1.0);
+                    let r = (app.ui.tool_options.liquify_size * 0.5 * xf.zoom).max(1.0);
                     painter.circle_stroke(p, r, Stroke::new(1.5, Color32::BLACK));
                     painter.circle_stroke(p, r, Stroke::new(0.75, Color32::WHITE));
                     egui::CursorIcon::None
@@ -4946,6 +4950,64 @@ fn paint_mapped_image(painter: &egui::Painter, xf: &ViewXform, tex: egui::Textur
     mesh.add_triangle(0, 1, 2);
     mesh.add_triangle(0, 2, 3);
     painter.add(egui::Shape::mesh(mesh));
+}
+
+/// Two untinted alpha masks. Live strokes, view changes and tint edits reuse them.
+#[derive(Clone)]
+struct OnionMasks {
+    source: std::sync::Weak<Document>,
+    frames: u8,
+    masks: [Option<egui::TextureHandle>; 2],
+}
+
+fn paint_onion_skin(timeline: &crate::timeline_ui::TimelineUi, doc: &std::sync::Arc<Document>, painter: &egui::Painter, xf: &ViewXform) {
+    let ctx = painter.ctx();
+    let id = egui::Id::new("animation-onion-masks");
+    let settings = timeline.onion;
+    let Some(t) = doc.timeline.as_ref().filter(|_| timeline.open && settings.enabled && !timeline.playing && settings.transparency < 100) else {
+        ctx.data_mut(|d| d.remove::<OnionMasks>(id));
+        return;
+    };
+    let source = std::sync::Arc::downgrade(doc);
+    let frames = settings.frames.clamp(1, 32);
+    let cached = ctx.data(|d| d.get_temp::<OnionMasks>(id));
+    let cache = cached.filter(|c| c.source.ptr_eq(&source) && c.frames == frames).unwrap_or_else(|| {
+        let mut layers = [Vec::new(), Vec::new()];
+        for (_, _, layer) in doc.walk() {
+            let Some(frame) = layer.animation_frame else { continue };
+            if frame >= t.duration || frame == t.current || frame.abs_diff(t.current) > usize::from(frames) {
+                continue;
+            }
+            let mut ghost = layer.clone();
+            ghost.visible = true;
+            ghost.clipped = false;
+            layers[usize::from(frame > t.current)].push(ghost);
+        }
+        // Isolate drawings from the background and the current frame. The compositor
+        // applies layer opacity and masks before we extract coverage for tinting.
+        let mut isolated = (**doc).clone();
+        let masks = layers.map(|group| {
+            if group.is_empty() {
+                return None;
+            }
+            isolated.layers = group;
+            let buf = photocraft_compose::thumbnail_buffer(&isolated, texture_side(ctx).min(2048));
+            let pixels = buf.px.into_iter().map(|p| Color32::from_white_alpha((p[3].clamp(0.0, 1.0) * 255.0).round() as u8)).collect();
+            let image = egui::ColorImage::new([buf.rect.width() as usize, buf.rect.height() as usize], pixels);
+            Some(ctx.load_texture("onion-skin", image, TextureOptions::LINEAR))
+        });
+        let cache = OnionMasks { source, frames, masks };
+        ctx.data_mut(|d| d.insert_temp(id, cache.clone()));
+        cache
+    });
+    let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+    let size = [doc.size.width as f32, doc.size.height as f32];
+    let alpha = (f32::from(100 - settings.transparency) * 2.55).round() as u8;
+    for (mask, [r, g, b]) in cache.masks.iter().zip([settings.before, settings.after]) {
+        if let Some(tex) = mask {
+            paint_mapped_image(painter, xf, tex.id(), uv, size, Color32::from_rgba_unmultiplied(r, g, b, alpha));
+        }
+    }
 }
 
 /// The GPU canvas view, then its View › Pattern Preview copies (#1067): the same texture drawn
